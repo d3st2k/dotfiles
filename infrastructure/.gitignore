@@ -1,0 +1,16 @@
+# Keep machine-specific inventories and secrets out of the public repo.
+inventory/hosts.local.yml
+inventory/*.local.yml
+inventory/private/
+*.local.yml
+*.local.yaml
+.env
+.env.*
+!.env.example
+vault-password*
+.vault-password*
+secrets/
+*.pem
+*.key
+id_rsa
+id_ed25519

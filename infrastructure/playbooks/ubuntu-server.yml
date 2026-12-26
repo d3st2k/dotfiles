@@ -1,0 +1,138 @@
+---
+# Run from infrastructure/: ansible-playbook -i inventory/hosts.example.yml playbooks/ubuntu-server.yml -K
+# Restore default sleep behavior: add -e always_on=false, then reboot.
+# No credentials are stored in this playbook.
+- name: Configure a portable Ubuntu home server
+  hosts: servers
+  become: true
+  gather_facts: true
+
+  vars:
+    logind_dropin: /etc/systemd/logind.conf.d/90-portable-server.conf
+    sleep_dropin: /etc/systemd/sleep.conf.d/90-portable-server.conf
+
+  tasks:
+    - name: Require Ubuntu
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == 'Ubuntu'
+        fail_msg: This playbook is intended for Ubuntu.
+
+    - name: Install SSH and basic dependencies
+      ansible.builtin.apt:
+        name:
+          - openssh-server
+          - ca-certificates
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+      when: install_ssh | default(true) | bool
+
+    - name: Check installed packages
+      ansible.builtin.package_facts:
+        manager: apt
+
+    - name: Install Tailscale from its official Ubuntu package repository
+      when:
+        - install_tailscale | default(true) | bool
+        - "'tailscale' not in ansible_facts.packages"
+      block:
+        - name: Create the APT keyring directory
+          ansible.builtin.file:
+            path: /usr/share/keyrings
+            state: directory
+            mode: '0755'
+
+        - name: Install Tailscale repository signing key
+          ansible.builtin.get_url:
+            url: "https://pkgs.tailscale.com/stable/ubuntu/{{ ansible_distribution_release }}.noarmor.gpg"
+            dest: /usr/share/keyrings/tailscale-archive-keyring.gpg
+            mode: '0644'
+
+        - name: Install official Tailscale repository configuration
+          ansible.builtin.get_url:
+            url: "https://pkgs.tailscale.com/stable/ubuntu/{{ ansible_distribution_release }}.tailscale-keyring.list"
+            dest: /etc/apt/sources.list.d/tailscale.list
+            mode: '0644'
+
+        - name: Install Tailscale package
+          ansible.builtin.apt:
+            name: tailscale
+            state: present
+            update_cache: true
+
+    - name: Start and enable OpenSSH
+      ansible.builtin.systemd:
+        name: ssh.service
+        state: started
+        enabled: true
+      when: install_ssh | default(true) | bool
+
+    - name: Start and enable Tailscale
+      ansible.builtin.systemd:
+        name: tailscaled.service
+        state: started
+        enabled: true
+      when: install_tailscale | default(true) | bool
+    - name: Configure server power policy
+      when: always_on | default(true) | bool
+      block:
+        - name: Create drop-in directories
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            mode: '0755'
+          loop:
+            - /etc/systemd/logind.conf.d
+            - /etc/systemd/sleep.conf.d
+
+        - name: Keep the laptop awake when idle or the lid is closed
+          ansible.builtin.copy:
+            dest: "{{ logind_dropin }}"
+            mode: '0644'
+            content: |
+              [Login]
+              HandleLidSwitch=ignore
+              HandleLidSwitchExternalPower=ignore
+              HandleLidSwitchDocked=ignore
+              IdleAction=ignore
+          register: logind_settings
+
+        - name: Disable suspend and hibernation system-wide
+          ansible.builtin.copy:
+            dest: "{{ sleep_dropin }}"
+            mode: '0644'
+            content: |
+              [Sleep]
+              AllowSuspend=no
+              AllowHibernation=no
+              AllowHybridSleep=no
+              AllowSuspendThenHibernate=no
+          register: sleep_settings
+
+    - name: Restore previous power policy by removing only our own files
+      when: not (always_on | default(true) | bool)
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ logind_dropin }}"
+        - "{{ sleep_dropin }}"
+
+    - name: Check if Tailscale has an IPv4 address
+      ansible.builtin.command: tailscale ip -4
+      register: tailscale_ip
+      changed_when: false
+      failed_when: false
+      when: install_tailscale | default(true) | bool
+
+    - name: Show next steps
+      ansible.builtin.debug:
+        msg:
+          - "Tailscale address: {{ (tailscale_ip.stdout if tailscale_ip.rc == 0 else 'Not connected. Run sudo tailscale up to authenticate.') if (install_tailscale | default(true) | bool) else 'Management disabled by inventory' }}"
+          - "Always-on mode: {{ always_on | default(true) | bool }}"
+          - "Reboot once after changing the power policy, then test SSH with the lid closed."
+          - "Existing SSH keys, Tailscale identity, firewall and Wi-Fi credentials are not changed."
+          - "Do not leave an awake laptop in a bag or hot car. Manual shutdown remains available."
+
+

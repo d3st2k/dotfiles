@@ -1,0 +1,15 @@
+---
+# Public, reusable inventory. Run from the actual Ubuntu laptop.
+servers:
+  hosts:
+    localhost:
+      ansible_connection: local
+      ansible_python_interpreter: /usr/bin/python3
+  vars:
+    always_on: true
+    install_ssh: true
+    install_tailscale: true
+
+# For a private/remote inventory, copy this to hosts.local.yml,
+# replace localhost with a host entry, and use ansible_host and
+# ansible_user. Never put private keys or passwords in this file.
